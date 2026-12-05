@@ -48,6 +48,7 @@ SRC_URI:append = " ${@bb.utils.contains("DISTRO_FEATURES", "apss-ethosu", "file:
 SRC_URI:append = " ${@bb.utils.contains("DISTRO_FEATURES", "apss-cpufreq", "file://cpufreq.cfg", "", d)}"
 SRC_URI:append = " ${@bb.utils.contains("DISTRO_FEATURES", "apss-wifi", "file://wifi.cfg", "", d)}"
 SRC_URI:append = " ${@bb.utils.contains("DISTRO_FEATURES", "apss-d2d", "file://d2d.cfg", "" ,d)}"
+SRC_URI:append = " ${@bb.utils.contains("DISTRO_FEATURES", "apss-pm", "file://pm.cfg", "" ,d)}"
 
 PR .= ".25"
 inherit dct-kernel
