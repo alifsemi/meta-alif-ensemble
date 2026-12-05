@@ -7,7 +7,6 @@
 # contact@alifsemi.com, or visit: https://alifsemi.com/license
 
 SRC_URI:append = " ${@bb.utils.contains("DISTRO_FEATURES", "apss-graphics", "file://graphics.cfg", "" ,d)}"
-SRC_URI:append = " ${@bb.utils.contains("DISTRO_FEATURES", "apss-nfs", "file://nfs.cfg", "" ,d)}"
 SRC_URI:append = " ${@bb.utils.contains("DISTRO_FEATURES", "apss-sd-share", "file://sd.cfg", "" ,d)}"
 SRC_URI:append = " ${@bb.utils.contains("DISTRO_FEATURES", "apss-sd-boot", "file://sd_boot.cfg", "" ,d)}"
 SRC_URI:append = " ${@bb.utils.contains("DISTRO_FEATURES", "apss-hwsem", "file://hwsem.cfg", "" ,d)}"
@@ -15,6 +14,7 @@ SRC_URI:append = " ${@bb.utils.contains("DISTRO_FEATURES", "apss-mhu", "file://m
 SRC_URI:append = " ${@bb.utils.contains("DISTRO_FEATURES", "apss-usb", "file://usb.cfg", "" ,d)}"
 SRC_URI:append = " ${@bb.utils.contains("DISTRO_FEATURES", "apss-spi", "file://spi.cfg", "" ,d)}"
 SRC_URI:append = " ${@bb.utils.contains("DISTRO_FEATURES", "apss-ethernet", "file://ethernet.cfg", "" ,d)}"
+SRC_URI:append = " ${@bb.utils.contains("DISTRO_FEATURES", "apss-nfs", "file://nfs.cfg", "" ,d)}"
 SRC_URI:append = " ${@bb.utils.contains("DISTRO_FEATURES", "apss-usb-host", "file://usb_host.cfg", "" ,d)}"
 SRC_URI:append = " ${@bb.utils.contains("DISTRO_FEATURES", "apss-usb-boot", "file://usb_boot.cfg", "" ,d)}"
 SRC_URI:append = " ${@bb.utils.contains("DISTRO_FEATURES", "apss-cdc200", "file://cdc200.cfg", "" ,d)}"
@@ -26,7 +26,18 @@ SRC_URI:append = " ${@bb.utils.contains("DISTRO_FEATURES", "apss-crc", "file://c
 SRC_URI:append = " ${@bb.utils.contains("DISTRO_FEATURES", "apss-pdm", "file://pdm.cfg", "" ,d)}"
 SRC_URI:append = " ${@bb.utils.contains("DISTRO_FEATURES", "apss-i2c", "file://i2c.cfg", "" ,d)}"
 SRC_URI:append = " ${@bb.utils.contains("DISTRO_FEATURES", "apss-mipicsi", "file://mipicsi.cfg", "" ,d)}"
-SRC_URI:append = " ${@bb.utils.contains("DISTRO_FEATURES", "apss-touch", "file://touch.cfg", "" ,d)}"
+# Sensor driver named by CAMERA_SENSOR. Used for MIPI CSI and CPI.
+SRC_URI:append = " ${@'file://camera-%s.cfg' % (d.getVar('CAMERA_SENSOR') or '').strip().lower() if (d.getVar('CAMERA_SENSOR') or '').strip() else ''}"
+SRC_URI:append = " ${@bb.utils.contains("DISTRO_FEATURES", "apss-isp", "file://isp.cfg", "" ,d)}"
+# isp_buf moves to the HEXSPI0 mirror (0x21000000) only when HYPRAM_ONLY=0,
+# because only then is the mirror part of Linux RAM (memory2@2000000, see
+# dct-kernel.bbclass). With HYPRAM_ONLY=1 Linux RAM is memory@a0000000 and the
+# ensemble-ex.dtsi default isp_buf (0xa1000000) stays inside it. A pool outside
+# RAM has no struct page and breaks dma_direct_get_sgtable()/dma_direct_map_sg().
+SRC_URI:append = " ${@'file://isp-buf-reserve-hexspi0-mirror.patch' if bb.utils.contains("DISTRO_FEATURES", "apss-isp", True, False, d) and d.getVar("HYPRAM_ONLY") == "0" else "" }"
+SRC_URI:append = " ${@bb.utils.contains("DISTRO_FEATURES", "apss-parallel-camera", "file://parallel_camera.cfg", "" ,d)}"
+SRC_URI:append = " ${@bb.utils.contains("DISTRO_FEATURES", "apss-mipidsi", "file://mipidsi.cfg", "" ,d)}"
+SRC_URI:append = " ${@bb.utils.contains("DISTRO_FEATURES", "apss-touch", "file://touch.cfg file://goodix_911_cfg.bin", "" ,d)}"
 SRC_URI:append = " ${@bb.utils.contains("DISTRO_FEATURES", "apss-adc12", "file://adc.cfg", "" ,d)}"
 SRC_URI:append = " ${@bb.utils.contains("DISTRO_FEATURES", "apss-adc24", "file://adc.cfg", "" ,d)}"
 SRC_URI:append = " ${@bb.utils.contains("DISTRO_FEATURES", "apss-psci", "file://psci.cfg", "", d)}"
@@ -35,8 +46,10 @@ SRC_URI:append = " ${@bb.utils.contains("DISTRO_FEATURES", "apss-perf", "file://
 SRC_URI:append = " ${@bb.utils.contains("DISTRO_FEATURES", "apss-dac12", "file://dac.cfg", "", d)}"
 SRC_URI:append = " ${@bb.utils.contains("DISTRO_FEATURES", "apss-ethosu", "file://ethosu.cfg", "", d)}"
 SRC_URI:append = " ${@bb.utils.contains("DISTRO_FEATURES", "apss-cpufreq", "file://cpufreq.cfg", "", d)}"
+SRC_URI:append = " ${@bb.utils.contains("DISTRO_FEATURES", "apss-wifi", "file://wifi.cfg", "", d)}"
+SRC_URI:append = " ${@bb.utils.contains("DISTRO_FEATURES", "apss-d2d", "file://d2d.cfg", "" ,d)}"
 
-PR .= ".20"
+PR .= ".25"
 inherit dct-kernel
 
 KERNEL_CC:append = " -DA32_HWSEM_MST_ID=${A32_HWSEM_MST_ID} "
@@ -47,6 +60,12 @@ do_compile:prepend () {
         sed -i "s:^CONFIG_MTD_PHYSMAP_START=.*:CONFIG_MTD_PHYSMAP_START=${KERNEL_MTD_START_ADDR}:g" ${B}/.config
         sed -i "s:^CONFIG_MTD_PHYSMAP_LEN=.*:CONFIG_MTD_PHYSMAP_LEN=${KERNEL_MTD_LEN}:g" ${B}/.config
         sed -i "s:^CONFIG_PHYS_OFFSET=.*:CONFIG_PHYS_OFFSET=${KERNEL_XIP_RAM}:g" ${B}/.config
+    fi
+    # touch.cfg embeds goodix_911_cfg.bin from firmware/ under the kernel
+    # source tree. The blob is shipped by this recipe, not by the kernel git tree.
+    if [ -f "${WORKDIR}/goodix_911_cfg.bin" ]; then
+        mkdir -p "${S}/firmware"
+        cp -f "${WORKDIR}/goodix_911_cfg.bin" "${S}/firmware/goodix_911_cfg.bin"
     fi
 }
 
@@ -93,4 +112,10 @@ python __anonymous () {
 
     if machine == 'devkit-e6' and smp == '1':
         bb.fatal("Machine %s does not support SMP. Try building images without SMP (SMP = '0')" %(machine));
+
+    sensor = (d.getVar('CAMERA_SENSOR') or '').strip().lower()
+    if sensor:
+        known = (d.getVar('CAMERA_SENSORS') or '').split()
+        if sensor not in known:
+            bb.fatal("CAMERA_SENSOR must be one of: %s (got '%s'). Set it in local.conf." % (" ".join(known), sensor))
 }
