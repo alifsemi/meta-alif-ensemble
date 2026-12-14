@@ -1,0 +1,61 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yogender Kumar Arya <yogender.kumar@alifsemi.com>
+Date: Tue, 8 Dec 2026 11:51:00 +0530
+Subject: [PATCH] ipa: rkisp1: Add OV5675 tuning for ISP8000Pico
+
+The sensor helper and camera properties are already upstream. The
+rkisp1 pipeline loads <model>.yaml and was falling back to
+uncalibrated.yaml. Install a Pico tuning file: 5x5 metering, identity
+AWB and CCM, gamma 2.2, and the helper black level (0x40 at 10 bits).
+No LSC, AF, DPF, or WDR — this ISP build does not have those blocks.
+
+Upstream-Status: Inappropriate [Alif OV5675 / ISP8000Pico board tuning]
+Signed-off-by: Yogender Kumar Arya <yogender.kumar@alifsemi.com>
+---
+
+--- /dev/null
++++ b/src/ipa/rkisp1/data/ov5675.yaml
+@@ -0,0 +1,33 @@
++# SPDX-License-Identifier: CC0-1.0
++%YAML 1.1
++---
++# Pico-only OV5675 tuning. No LSC, AF, DPF, or WDR — this ISP build
++# does not have those blocks. Native Bayer order is GRBG (BA10).
++# Ensemble accepts 1296x972; 2592x1944 is above the 1920x1080 input.
++# Black level comes from the sensor helper (0x40 at 10 bits, 4096
++# in 16-bit units). Colour gains and the matrix are identity until
++# the board is tuned.
++version: 1
++algorithms:
++  - Agc:
++      AeMeteringMode:
++        MeteringMatrix: [
++          1, 1, 1, 1, 1,
++          1, 1, 1, 1, 1,
++          1, 1, 1, 1, 1,
++          1, 1, 1, 1, 1,
++          1, 1, 1, 1, 1
++        ]
++  - Awb:
++      colourGains:
++        - ct: 5000
++          gains: [ 1.0, 1.0 ]
++  - BlackLevelCorrection:
++  - Ccm:
++      ccms:
++        - ct: 5000
++          ccm: [ 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0 ]
++          offsets: [ 0, 0, 0 ]
++  - ColorProcessing:
++  - GammaOutCorrection:
++      gamma: 2.2
+--- a/src/ipa/rkisp1/data/meson.build
++++ b/src/ipa/rkisp1/data/meson.build
+@@ -7,6 +7,7 @@ conf_files = files([
+     'ov2685.yaml',
+     'ov4689.yaml',
+     'ov5640.yaml',
++    'ov5675.yaml',
+     'ov5695.yaml',
+     'ov8858.yaml',
+     'uncalibrated.yaml',

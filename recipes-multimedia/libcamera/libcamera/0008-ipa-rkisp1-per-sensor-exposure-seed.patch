@@ -1,0 +1,210 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yogender Kumar Arya <yogender.kumar@alifsemi.com>
+Date: Tue, 8 Dec 2026 13:01:00 +0530
+Subject: [PATCH] ipa: rkisp1: Take the exposure seed from the tuning file
+
+The ARX3A0 coarse integration 0x366A and analogue gain code 4 were
+compiled into Agc::process, start(), configure(), and setControls, so
+every sensor received them. Read exposureSeed, gainCodeSeed and
+maxExposureLines from the Agc block of the tuning file instead.
+
+arx3a0.yaml starts at 3687 lines, gain code 8. ov5675.yaml starts at
+the 1296x972 table: 996 lines, gain code 1024, and a cap of 1996 so
+the exposure stays inside that mode's frame length of 2000. A sensor
+that omits the keys keeps the V4L2 range and the generic 10 ms start.
+
+Upstream-Status: Inappropriate [Alif sensor tuning]
+Signed-off-by: Yogender Kumar Arya <yogender.kumar@alifsemi.com>
+---
+
+--- a/src/ipa/rkisp1/algorithms/agc.cpp
++++ b/src/ipa/rkisp1/algorithms/agc.cpp
+@@ -151,6 +151,19 @@
+ 	context.ctrlMap[&controls::AeEnable] = ControlInfo(false, true);
+ 	context.ctrlMap.merge(controls());
+ 
++	/*
++	 * Optional, per sensor. exposureSeed and gainCodeSeed are the
++	 * values held while AE statistics are empty and the floor for
++	 * the first frame. maxExposureLines caps the AGC. A tuning file
++	 * that omits them uses the sensor control range.
++	 */
++	if (auto seed = tuningData["exposureSeed"].get<uint32_t>())
++		context.exposureTuning.exposureSeed = *seed;
++	if (auto lines = tuningData["maxExposureLines"].get<uint32_t>())
++		context.exposureTuning.maxExposureLines = *lines;
++	if (auto code = tuningData["gainCodeSeed"].get<uint32_t>())
++		context.exposureTuning.gainCodeSeed = *code;
++
+ 	return 0;
+ }
+ 
+@@ -432,15 +445,26 @@
+ 		}
+ 	}
+ 	if (allZero) {
+-		constexpr uint32_t kCpiExposureLines = 0x366A;
+-		double seedGain = context.configuration.sensor.minAnalogueGain;
+-		if (context.camHelper)
+-			seedGain = std::max(seedGain, context.camHelper->gain(4));
+-		context.activeState.agc.automatic.exposure = kCpiExposureLines;
+-		context.activeState.agc.automatic.gain = seedGain;
++		/*
++		 * Empty cells are not a scene measurement. A tuning file
++		 * can name the exposure and gain to hold. Otherwise keep
++		 * the current values instead of a sensor-specific default.
++		 */
++		if (context.exposureTuning.exposureSeed)
++			context.activeState.agc.automatic.exposure =
++				*context.exposureTuning.exposureSeed;
++		if (context.exposureTuning.gainCodeSeed && context.camHelper) {
++			double seedGain = context.camHelper->gain(
++				*context.exposureTuning.gainCodeSeed);
++			seedGain = std::max(seedGain,
++					    context.configuration.sensor.minAnalogueGain);
++			context.activeState.agc.automatic.gain = seedGain;
++		}
+ 		LOG(RkISP1Agc, Debug)
+-			<< "AE means are zero; holding CPI exposure "
+-			<< kCpiExposureLines << " / " << seedGain;
++			<< "AE means are zero; holding exposure "
++			<< context.activeState.agc.automatic.exposure
++			<< " / gain "
++			<< context.activeState.agc.automatic.gain;
+ 		fillMetadata(context, frameContext, metadata);
+ 		expMeans_ = {};
+ 		return;
+--- a/src/ipa/rkisp1/data/arx3a0.yaml
++++ b/src/ipa/rkisp1/data/arx3a0.yaml
+@@ -8,6 +8,13 @@
+ version: 1
+ algorithms:
+   - Agc:
++      # Seeds held while the AE statistics are empty. The CPI paces the
++      # line to about 2871 px, so the 13930 lines of the 760 px init
++      # table (68 ms) are 3687 lines here; frame - 1 does not integrate.
++      # Gain code 8 is 4.0x. Omit the keys for the V4L2 limits and 10 ms.
++      exposureSeed: 3687
++      gainCodeSeed: 8
++      maxExposureLines: 3687
+       AeMeteringMode:
+         MeteringMatrix: [
+           1, 1, 1, 1, 1,
+--- a/src/ipa/rkisp1/data/ov5675.yaml
++++ b/src/ipa/rkisp1/data/ov5675.yaml
+@@ -10,6 +10,14 @@
+ version: 1
+ algorithms:
+   - Agc:
++      # 1296x972 table: 0x3500 = 0x001F20. The driver stores the control
++      # shifted left by 3, so that register is 996 lines. Analogue gain
++      # 0x3508 = 0x0400 is code 1024 (8.0x). This mode's VTS is 0x07d0
++      # (2000). The driver maximum of 2016 comes from VTS 0x07e4 and
++      # sits past that frame, so the cap is 2000 - 4.
++      exposureSeed: 996
++      gainCodeSeed: 1024
++      maxExposureLines: 1996
+       AeMeteringMode:
+         MeteringMatrix: [
+           1, 1, 1, 1, 1,
+--- a/src/ipa/rkisp1/ipa_context.h
++++ b/src/ipa/rkisp1/ipa_context.h
+@@ -9,6 +9,7 @@
+ #pragma once
+ 
+ #include <memory>
++#include <optional>
+ 
+ #include <linux/rkisp1-config.h>
+ 
+@@ -194,6 +195,17 @@
+ 
+ 	/* Interface to the Camera Helper */
+ 	std::unique_ptr<CameraSensorHelper> camHelper;
++
++	/*
++	 * Per-sensor exposure limits from the Agc block of the tuning
++	 * file. Unset fields leave the sensor's V4L2 limits and the
++	 * generic 10 ms start in place. Not cleared by configure().
++	 */
++	struct {
++		std::optional<uint32_t> exposureSeed;
++		std::optional<uint32_t> maxExposureLines;
++		std::optional<uint32_t> gainCodeSeed;
++	} exposureTuning;
+ };
+ 
+ } /* namespace ipa::rkisp1 */
+--- a/src/ipa/rkisp1/rkisp1.cpp
++++ b/src/ipa/rkisp1/rkisp1.cpp
+@@ -229,19 +229,20 @@
+ 	frameContext.agc.autoEnabled = context_.activeState.agc.autoEnabled;
+ 
+ 	/*
+-	 * AGC configure() starts at 10 ms. A CPI dump leaves the RAW10
+-	 * init-table coarse integration (0x366A, 13930 lines) and gain
+-	 * code 4. Match that, or the first frames are several times
+-	 * darker than the raw dump. DelayedControls applies this a
+-	 * couple of frames late; the sensor driver restores the same
+-	 * line count before stream-on.
++	 * AGC configure() starts at 10 ms. A tuning file can raise the
++	 * first frame to the sensor's programmed exposure and gain.
++	 * DelayedControls applies this a couple of frames late; the
++	 * sensor driver restores its own line count before stream-on.
+ 	 */
+-	constexpr uint32_t kCpiExposureLines = 0x366A;
+-	if (frameContext.agc.exposure < kCpiExposureLines)
+-		frameContext.agc.exposure = kCpiExposureLines;
+-	double minFirstGain = context_.camHelper->gain(4);
+-	if (frameContext.agc.gain < minFirstGain)
+-		frameContext.agc.gain = minFirstGain;
++	if (context_.exposureTuning.exposureSeed &&
++	    frameContext.agc.exposure < *context_.exposureTuning.exposureSeed)
++		frameContext.agc.exposure = *context_.exposureTuning.exposureSeed;
++	if (context_.exposureTuning.gainCodeSeed) {
++		double minFirstGain = context_.camHelper->gain(
++			*context_.exposureTuning.gainCodeSeed);
++		if (frameContext.agc.gain < minFirstGain)
++			frameContext.agc.gain = minFirstGain;
++	}
+ 
+ 	/*
+ 	 * prepare() copies activeState into every later frame. Keep the
+@@ -304,16 +305,12 @@
+ 	context_.configuration.sensor.minExposureTime =
+ 		minExposure * context_.configuration.sensor.lineDuration;
+ 	/*
+-	 * The RAW10 init table programs frame length 0xA47B, and coarse
+-	 * integration above that does not produce a frame. In a dim scene
+-	 * the AGC also drove R0x3012 to 0xA47A (frame length minus one)
+-	 * and the frames came back flat at the sensor pedestal. Cap the
+-	 * AGC at the init-table integration and let it use analogue gain
+-	 * for the rest.
++	 * maxExposureLines in the tuning file caps coarse integration.
++	 * Sensors that omit it keep the V4L2 control maximum.
+ 	 */
+-	constexpr int32_t kMaxCoarseLines = 0x366A;
+-	if (maxExposure > kMaxCoarseLines)
+-		maxExposure = kMaxCoarseLines;
++	if (context_.exposureTuning.maxExposureLines &&
++	    maxExposure > static_cast<int32_t>(*context_.exposureTuning.maxExposureLines))
++		maxExposure = *context_.exposureTuning.maxExposureLines;
+ 	context_.configuration.sensor.maxExposureTime =
+ 		maxExposure * context_.configuration.sensor.lineDuration;
+ 	context_.configuration.sensor.minAnalogueGain =
+@@ -512,10 +509,11 @@
+ 
+ 	if (exposure < static_cast<uint32_t>(std::max(minExposure, 1)))
+ 		exposure = defExposure > 0 ? defExposure : 1;
+-	constexpr uint32_t kMaxCoarseLines = 0x366A;
+-	uint32_t maxLines = kMaxCoarseLines;
+-	if (maxExposure > 0 && static_cast<uint32_t>(maxExposure) < maxLines)
+-		maxLines = maxExposure;
++	uint32_t maxLines = maxExposure > 0 ? static_cast<uint32_t>(maxExposure)
++					    : exposure;
++	if (context_.exposureTuning.maxExposureLines &&
++	    *context_.exposureTuning.maxExposureLines < maxLines)
++		maxLines = *context_.exposureTuning.maxExposureLines;
+ 	if (exposure > maxLines)
+ 		exposure = maxLines;
+ 	if (static_cast<int32_t>(gain) < minGain)

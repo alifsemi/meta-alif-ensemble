@@ -7,6 +7,8 @@ SRC_URI += "\
     file://0004-ipa-rkisp1-accept-isp8000pico-revision.patch \
     file://0005-ipa-rkisp1-arx3a0-cpi-exposure.patch \
     file://0006-ipa-rkisp1-cap-arx3a0-exposure-at-cpi-init.patch \
+    file://0007-ipa-rkisp1-add-ov5675-tuning.patch \
+    file://0008-ipa-rkisp1-per-sensor-exposure-seed.patch \
 "
 
 # Iota uses busybox-mdev. libudev enumerate only returns devices that
